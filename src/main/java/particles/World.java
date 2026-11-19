@@ -1,5 +1,6 @@
 package particles;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** The simulation: one per browser connection. */
@@ -14,10 +15,33 @@ public class World {
 
     /** Advances the simulation by dt seconds: replaces balls with their new state. */
     public void step(double dt) {
-        balls = balls.stream()
+        List<Ball> moved = balls.stream()
                 .map(b -> b.withPos(b.pos().plus(b.vel().times(dt))))
+                .toList();
+        balls = collide(moved).stream()
                 .map(this::bounceOffWalls)
                 .toList();
+    }
+
+    private List<Ball> collide(List<Ball> balls) {
+        List<Ball> result = new ArrayList<>(balls);
+        double r = config.radius(), e = config.restitution();
+        for (int i = 0; i < result.size(); i++) {
+            for (int j = i + 1; j < result.size(); j++) {
+                Ball a = result.get(i), b = result.get(j);
+                Vec2 d = b.pos().minus(a.pos());
+                double dist = d.length();
+                if (dist >= 2 * r || dist == 0) continue;
+                Vec2 n = d.times(1 / dist);                  // unit vector from a to b
+                Vec2 push = n.times((2 * r - dist) / 2);     // half the overlap each
+                Vec2 impulse = Vec2.ZERO;
+                double approach = a.vel().minus(b.vel()).dot(n);
+                if (approach > 0) impulse = n.times(approach * (1 + e) / 2);
+                result.set(i, new Ball(a.pos().minus(push), a.vel().minus(impulse)));
+                result.set(j, new Ball(b.pos().plus(push), b.vel().plus(impulse)));
+            }
+        }
+        return result;
     }
 
     private Ball bounceOffWalls(Ball b) {
