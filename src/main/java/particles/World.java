@@ -16,11 +16,20 @@ public class World {
     /** Advances the simulation by dt seconds: replaces balls with their new state. */
     public void step(double dt) {
         List<Ball> moved = balls.stream()
+                .map(b -> b.withVel(b.vel().plus(acceleration(b).times(dt))))
                 .map(b -> b.withPos(b.pos().plus(b.vel().times(dt))))
                 .toList();
         balls = collide(moved).stream()
                 .map(this::bounceOffWalls)
                 .toList();
+    }
+
+    private Vec2 acceleration(Ball b) {
+        return switch (config.gravity().mode()) {
+            case NONE -> Vec2.ZERO;
+            case DOWN -> new Vec2(0, -config.gravity().strength());
+            case MUTUAL -> Vec2.ZERO;
+        };
     }
 
     private List<Ball> collide(List<Ball> balls) {
