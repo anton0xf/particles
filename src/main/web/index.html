@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Particles</title>
+<style>
+  :root { --bg: #10141c; --panel: #1a202b; --text: #dde3ee; --muted: #8893a6; --accent: #5aa9ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; padding: 10px 16px; background: var(--panel); }
+  header h1 { font-size: 18px; margin: 0 8px 0 0; }
+  label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  input[type=number] { width: 64px; }
+  input, select, button { font: inherit; background: #0d1118; color: var(--text); border: 1px solid #333c4d; border-radius: 4px; padding: 3px 6px; }
+  button { cursor: pointer; padding: 4px 12px; }
+  button.primary { background: var(--accent); color: #08101c; border-color: var(--accent); font-weight: 600; }
+  button:disabled, input:disabled, select:disabled { opacity: .5; cursor: default; }
+  main { padding: 12px 16px; }
+  canvas { display: block; margin: 0 auto; background: #070a0f; border: 1px solid #333c4d; touch-action: none; }
+  #status { margin-top: 8px; color: var(--muted); min-height: 1.4em; }
+  #status.error { color: #ff7070; }
+  .hint { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Particles</h1>
+  <button id="play" class="primary">Play</button>
+  <button id="pause" disabled>Pause</button>
+  <button id="stop" disabled>Stop</button>
+  <span class="editor-only">
+    <button id="example">Load example</button>
+    <button id="clear">Clear</button>
+  </span>
+  <label>Gravity
+    <select id="mode">
+      <option value="none">none</option>
+      <option value="down">down</option>
+      <option value="mutual">to each other</option>
+    </select>
+  </label>
+  <label>Strength <input id="strength" type="number" step="any" value="9.8"></label>
+  <label>Restitution <input id="restitution" type="number" min="0" max="1" step="0.05" value="1"></label>
+  <label>Radius <input id="radius" type="number" min="0.2" step="0.5" value="3"></label>
+  <label><input id="trails" type="checkbox"> Trails</label>
+</header>
+<main>
+  <canvas id="canvas"></canvas>
+  <div id="status"></div>
+  <div class="hint">Editor: click empty space and drag to add a ball with a velocity. Drag a ball to move it, drag the arrow tip to change its velocity, right-click a ball to delete it.</div>
+</main>
+
+<script>
+// ---------- World and coordinates ----------
+// The world is the box [0, WIDTH] x [0, HEIGHT], Oy points up (like the server).
+const WIDTH = 160, HEIGHT = 90;
+// An arrow shows where the ball would be after ARROW_TIME seconds.
+const ARROW_TIME = 0.5;
+
+const canvas = document.getElementById('canvas');
+const g = canvas.getContext('2d');
+let scale = 1; // canvas pixels per world unit
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const cssWidth = canvas.parentElement.clientWidth - 32; // minus main's padding
+  const cssHeight = Math.min(cssWidth * HEIGHT / WIDTH, window.innerHeight - 150);
+  const cssW = cssHeight * WIDTH / HEIGHT;
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssHeight + 'px';
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssHeight * dpr);
+  scale = canvas.width / WIDTH;
+  draw();
+}
+const toScreen = ([x, y]) => [x * scale, canvas.height - y * scale];
+function toWorld(event) {
+  const rect = canvas.getBoundingClientRect();
+  const k = canvas.width / rect.width;
+  return [(event.clientX - rect.left) * k / scale, (canvas.height - (event.clientY - rect.top) * k) / scale];
+}
+const add = (a, b) => [a[0] + b[0], a[1] + b[1]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const mul = (a, k) => [a[0] * k, a[1] * k];
+const len = a => Math.hypot(a[0], a[1]);
+
+// ---------- State ----------
+// balls: [{pos: [x, y], vel: [vx, vy]}]. In edit mode they are the editor's balls,
+// while playing they are the latest balls from the server (same order as sent).
+// Editor balls also have a color; the server doesn't know about it.
+let editorBalls = [];
+let balls = [];
+let socket = null;
+let mode = 'edit'; // 'edit' | 'running' | 'paused'
+
+const $ = id => document.getElementById(id);
+const radius = () => Number($('radius').value);
+
+function loadExample() {
+  $('mode').value = 'none';
+  $('restitution').value = 1;
+  $('radius').value = 3;
+  editorBalls = [
+    { pos: [40, 45], vel: [25, 0], color: randomColor() },
+    { pos: [120, 48], vel: [-25, 0], color: randomColor() },
+  ];
+  balls = editorBalls;
+  draw();
+}
+
+function config() {
+  return {
+    width: WIDTH,
+    height: HEIGHT,
+    radius: radius(),
+    restitution: Number($('restitution').value),
+    gravity: { mode: $('mode').value, strength: Number($('strength').value) },
+  };
+}
+
+// ---------- Drawing ----------
+function randomColor() {
+  return `hsl(${Math.floor(Math.random() * 360)}, 80%, 60%)`;
+}
+
+function draw() {
+  const running = mode === 'running';
+  if (running && $('trails').checked) {
+    g.fillStyle = 'rgba(7, 10, 15, 0.2)';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+  } else {
+    g.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  const r = radius() * scale;
+  balls.forEach((ball, i) => {
+    const [x, y] = toScreen(ball.pos);
+    g.beginPath();
+    g.arc(x, y, r, 0, 2 * Math.PI);
+    g.fillStyle = editorBalls[i]?.color ?? '#ccc';
+    g.fill();
+    if (!running) drawArrow(ball);
+  });
+}
+
+function drawArrow(ball) {
+  const [x1, y1] = toScreen(ball.pos);
+  const [x2, y2] = toScreen(add(ball.pos, mul(ball.vel, ARROW_TIME)));
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const head = 0.25 * len([x2 - x1, y2 - y1]);
+  const h = Math.min(head, 12 * (window.devicePixelRatio || 1));
+  g.strokeStyle = g.fillStyle = '#e8edf5';
+  g.lineWidth = 2 * (window.devicePixelRatio || 1);
+  g.beginPath();
+  g.moveTo(x1, y1);
+  g.lineTo(x2, y2);
+  g.stroke();
+  g.beginPath();
+  g.moveTo(x2, y2);
+  g.lineTo(x2 - h * Math.cos(angle - 0.4), y2 - h * Math.sin(angle - 0.4));
+  g.lineTo(x2 - h * Math.cos(angle + 0.4), y2 - h * Math.sin(angle + 0.4));
+  g.closePath();
+  g.fill();
+}
+
+// ---------- Editor ----------
+let drag = null; // {ball, what: 'pos' | 'vel', offset}
+
+function arrowTip(ball) { return add(ball.pos, mul(ball.vel, ARROW_TIME)); }
+
+canvas.addEventListener('pointerdown', e => {
+  if (mode !== 'edit' || e.button !== 0) return;
+  const p = toWorld(e);
+  const grab = Math.max(radius(), 2);
+  // Arrow tips first, so a tip inside a ball can still be grabbed.
+  let ball = editorBalls.find(b => len(sub(arrowTip(b), p)) < grab * 0.7);
+  if (ball) {
+    drag = { ball, what: 'vel' };
+  } else if ((ball = editorBalls.find(b => len(sub(b.pos, p)) < grab))) {
+    drag = { ball, what: 'pos', offset: sub(ball.pos, p) };
+  } else {
+    ball = { pos: p, vel: [0, 0], color: randomColor() };
+    editorBalls.push(ball);
+    drag = { ball, what: 'vel' };
+  }
+  canvas.setPointerCapture(e.pointerId);
+  draw();
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = toWorld(e);
+  if (drag.what === 'pos') drag.ball.pos = add(p, drag.offset);
+  else drag.ball.vel = mul(sub(p, drag.ball.pos), 1 / ARROW_TIME);
+  draw();
+});
+
+canvas.addEventListener('pointerup', () => { drag = null; });
+
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (mode !== 'edit') return;
+  const p = toWorld(e);
+  const i = editorBalls.findIndex(b => len(sub(b.pos, p)) < Math.max(radius(), 2));
+  if (i >= 0) editorBalls.splice(i, 1);
+  draw();
+});
+
+// ---------- Play / Pause / Stop ----------
+// Play starts a simulation on the server from the editor's balls.
+// Pause closes the connection but keeps the current balls on screen;
+// Play then starts a new simulation from them (the server needs no "pause" command).
+// Stop returns to the editor, i.e. to the state when Play was pressed.
+function setStatus(text, error = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('error', error);
+}
+
+function setMode(newMode) {
+  mode = newMode;
+  $('play').disabled = mode === 'running';
+  $('play').textContent = mode === 'paused' ? 'Resume' : 'Play';
+  $('pause').disabled = mode !== 'running';
+  $('stop').disabled = mode === 'edit';
+  for (const id of ['example', 'clear', 'mode', 'strength', 'restitution', 'radius']) $(id).disabled = mode !== 'edit';
+}
+
+function disconnect() {
+  const s = socket;
+  socket = null;
+  if (s) s.close();
+}
+
+function play() {
+  if (balls.length === 0) { setStatus('Add some balls first.', true); return; }
+  const initial = balls.map(({ pos, vel }) => ({ pos, vel }));
+  const ws = socket = new WebSocket(`ws://${location.host}/ws`);
+  setMode('running');
+  setStatus('Connecting…');
+  let messages = 0, since = performance.now();
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ config: config(), balls: initial }));
+    setStatus('Running');
+  };
+  ws.onmessage = e => {
+    if (ws !== socket) return; // a late message from a paused or stopped run
+    const message = JSON.parse(e.data);
+    if (message.error) { setStatus('Server error: ' + message.error, true); return; }
+    balls = message.balls;
+    messages++;
+    const now = performance.now();
+    if (now - since > 1000) {
+      setStatus(`Running: ${balls.length} balls, ${Math.round(messages * 1000 / (now - since))} updates/s`);
+      messages = 0; since = now;
+    }
+  };
+  ws.onclose = () => {
+    if (ws === socket) { pause(); setStatus('Connection closed.', true); }
+  };
+  requestAnimationFrame(frame);
+}
+
+function frame() {
+  if (mode !== 'running') return;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function pause() {
+  disconnect();
+  setMode('paused');
+  setStatus('Paused');
+  draw();
+}
+
+function stop() {
+  disconnect();
+  setMode('edit');
+  balls = editorBalls; // back to the state when Play was pressed
+  setStatus('');
+  draw();
+}
+
+$('play').onclick = play;
+$('pause').onclick = pause;
+$('stop').onclick = stop;
+$('example').onclick = loadExample;
+$('clear').onclick = () => { editorBalls = []; balls = editorBalls; draw(); };
+$('radius').oninput = draw;
+window.addEventListener('resize', resize);
+
+loadExample();
+resize();
+</script>
+</body>
+</html>
