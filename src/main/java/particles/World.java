@@ -14,6 +14,8 @@ public class World {
 
     /** Advances the simulation by dt seconds: replaces balls with their new state. */
     public void step(double dt) {
-        // live-coded
+        balls = balls.stream()
+                .map(b -> b.withPos(b.pos().plus(b.vel().times(dt))))
+                .toList();
     }
 }
