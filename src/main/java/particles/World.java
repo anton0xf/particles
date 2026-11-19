@@ -28,7 +28,14 @@ public class World {
         return switch (config.gravity().mode()) {
             case NONE -> Vec2.ZERO;
             case DOWN -> new Vec2(0, -config.gravity().strength());
-            case MUTUAL -> Vec2.ZERO;
+            case MUTUAL -> balls.stream()
+                    .filter(other -> other != b)
+                    .map(other -> {
+                        Vec2 d = other.pos().minus(b.pos());
+                        double dist = Math.max(d.length(), 2 * config.radius());
+                        return d.times(config.gravity().strength() / (dist * dist * dist));
+                    })
+                    .reduce(Vec2.ZERO, Vec2::plus);
         };
     }
 
