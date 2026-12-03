@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class Main {
     private static final int TICKS_PER_SECOND = 60;
@@ -36,11 +37,12 @@ public class Main {
     /** Creates a world from the browser's initial state and sends its balls back every tick. */
     private static void start(WsContext ctx, Start start) {
         stop(ctx.sessionId());
-        World world = new World(start.config(), start.balls());
+        var world = new AtomicReference<>(new World(start.config(), start.balls()));
         ScheduledFuture<?> timer = TIMER.scheduleAtFixedRate(() -> {
             try {
-                world.step(DT);
-                ctx.send(Map.of("balls", world.balls));
+                var next = world.get().step(DT);
+                ctx.send(Map.of("balls", next.balls()));
+                world.set(next);
             } catch (Exception e) {
                 e.printStackTrace();
                 ctx.send(Map.of("error", String.valueOf(e)));
